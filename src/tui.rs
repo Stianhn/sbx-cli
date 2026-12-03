@@ -10,12 +10,19 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
-const HOME: [&str; 3] = ["Policy level", "Approvals", "Git identity"];
+const HOME: [&str; 3] = ["Policy level", "Approvals", "Git settings"];
 const LEVELS: [(Level, &str); 3] = [
     (Level::All, "all       allow all outbound traffic"),
     (Level::Balanced, "balanced  allow typical development traffic"),
     (Level::None, "none      block all outbound traffic"),
 ];
+
+struct GitPlan {
+    targets: Vec<String>,
+    all: bool,
+    /// Also share GitHub access. Off unless the user turns it on.
+    token: bool,
+}
 
 enum Screen {
     Home,
@@ -27,7 +34,7 @@ enum Screen {
     ConfirmRespond(Approval, Choice),
     /// Choose which sandbox gets the host's git identity.
     GitTargets(Identity, Vec<String>),
-    ConfirmGit(Identity, Vec<String>),
+    ConfirmGit(Identity, GitPlan),
     Message(String),
 }
 
@@ -199,24 +206,34 @@ fn event_loop(terminal: &mut DefaultTerminal) -> Result<()> {
                 if is_back(key) {
                     Screen::Home
                 } else if is_select(key) {
-                    let targets = match c.targets.selected().unwrap_or(0) {
+                    let row = c.targets.selected().unwrap_or(0);
+                    let targets = match row {
                         0 => names,
                         i => vec![names[i - 1].clone()],
                     };
-                    Screen::ConfirmGit(id, targets)
+                    Screen::ConfirmGit(id, GitPlan { targets, all: row == 0, token: false })
                 } else {
                     Screen::GitTargets(id, names)
                 }
             }
-            Screen::ConfirmGit(id, targets) => match key {
+            Screen::ConfirmGit(id, mut p) => match key {
                 KeyCode::Char('y') => {
                     let busy = Screen::Message("Applying...".into());
                     terminal.draw(|f| draw(f, &busy, &mut c))?;
-                    Screen::Message(git::share(&targets, &id))
+                    let mut report = git::share(&p.targets, &id);
+                    if p.token {
+                        let sandbox = (!p.all).then(|| p.targets[0].as_str());
+                        report = format!("{report}\n{}", git::share_token(sandbox));
+                    }
+                    Screen::Message(report)
                 }
                 KeyCode::Char('n') => load_git(&mut c.targets),
                 k if is_back(k) => load_git(&mut c.targets),
-                _ => Screen::ConfirmGit(id, targets),
+                KeyCode::Char('t') => {
+                    p.token = !p.token;
+                    Screen::ConfirmGit(id, p)
+                }
+                _ => Screen::ConfirmGit(id, p),
             },
             Screen::Message(_) => Screen::Home,
         };
@@ -322,17 +339,24 @@ fn draw(f: &mut Frame, screen: &Screen, c: &mut Cursors) {
             std::iter::once("All sandboxes".to_string()).chain(names.iter().cloned()),
             &mut c.targets,
         ),
-        Screen::ConfirmGit(id, targets) => message(
-            f,
-            area,
-            format!(
-                "Set git identity\n\n  user.name   {}\n  user.email  {}\n\nin these sandboxes (stopped ones will be started):\n  {}",
-                id.name,
-                id.email,
-                targets.join("\n  ")
-            ),
-            "y apply · n/esc back",
-        ),
+        Screen::ConfirmGit(id, p) => {
+            let token = match (p.token, p.all) {
+                (false, _) => "[ ] GitHub token: not shared",
+                (true, false) => "[x] GitHub token: this sandbox, from `gh auth token`.\n    Replaces its existing GitHub secret. The agent there can do\n    anything the token allows.",
+                (true, true) => "[x] GitHub token: GLOBAL, from `gh auth token`.\n    Replaces the existing global GitHub secret. Every sandbox can do\n    anything the token allows. Existing sandboxes may need recreating.",
+            };
+            message(
+                f,
+                area,
+                format!(
+                    "Set git identity\n\n  user.name   {}\n  user.email  {}\n\nin these sandboxes (stopped ones will be started):\n  {}\n\n{token}",
+                    id.name,
+                    id.email,
+                    p.targets.join("\n  ")
+                ),
+                "t toggle token · y apply · n/esc back",
+            );
+        }
         Screen::Message(m) => message(f, area, m.clone(), "any key: main menu · q quit"),
     }
 }

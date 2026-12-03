@@ -1,5 +1,6 @@
-//! Copy the host's git name and email into sandboxes. Nothing else is shared:
-//! no credentials, aliases or other git configuration.
+//! Share the host's git name and email with sandboxes and, only if asked,
+//! GitHub access. The token stays on the host: `sbx` reads it from `gh` itself
+//! and its proxy adds it to requests.
 
 use crate::sbx;
 use anyhow::{bail, Context, Result};
@@ -69,9 +70,42 @@ pub fn share(targets: &[String], identity: &Identity) -> String {
         .join("\n")
 }
 
+/// Arguments for `sbx`; `None` stores the secret globally.
+fn secret_args(sandbox: Option<&str>) -> Vec<&str> {
+    // --force: sbx cannot prompt behind the menu; the menu confirms instead.
+    let mut args = vec!["secret", "set", "github", "--command", "gh auth token", "--force"];
+    if let Some(name) = sandbox {
+        args.extend(["--sandbox", name]);
+    }
+    args
+}
+
+pub fn share_token(sandbox: Option<&str>) -> String {
+    let scope = sandbox.unwrap_or("global");
+    let result = sbx(&secret_args(sandbox)).and_then(|out| {
+        if !out.status.success() {
+            bail!("{}", String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => format!("ok      GitHub token ({scope})"),
+        Err(e) => format!("FAILED  GitHub token ({scope}): {e:#}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_is_never_an_argument_value() {
+        assert_eq!(
+            secret_args(Some("dev")),
+            ["secret", "set", "github", "--command", "gh auth token", "--force", "--sandbox", "dev"]
+        );
+        assert!(!secret_args(None).contains(&"--sandbox"));
+    }
 
     #[test]
     fn parses_quiet_listing() {
